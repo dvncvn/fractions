@@ -41,6 +41,15 @@
       color: rgba(255,255,255,0.3);
       pointer-events: none;
     }
+    #region-count {
+      position: fixed;
+      bottom: 26px;
+      right: 12px;
+      font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+      font-size: 10px;
+      color: rgba(255,255,255,0.3);
+      pointer-events: none;
+    }
   </style>
 </head>
 <body>
@@ -55,6 +64,7 @@
     H — toggle help
   </div>
   <div id="seed-display"></div>
+  <div id="region-count"></div>
 
   <script>
     // ═══════════════════════════════════════════════════════════════
@@ -205,9 +215,11 @@
       // Event listeners
       window.addEventListener('resize', handleResize);
       canvas.addEventListener('click', handleClick);
+      canvas.addEventListener('touchstart', handleTouch, { passive: false });
       window.addEventListener('keydown', handleKeydown);
       
       render();
+      updateRegionCount();
     }
 
     function setupCanvas() {
@@ -248,6 +260,7 @@
       paletteIndex = Math.floor(random() * PALETTES.length);
       resetComposition();
       updateSeedDisplay();
+      updateRegionCount();
       render();
     }
 
@@ -255,6 +268,10 @@
       document.getElementById('seed-display').textContent = `seed: ${seed}`;
       // Also log to console
       console.log(`Seed: ${seed} | Palette: ${PALETTES[paletteIndex].name}`);
+    }
+
+    function updateRegionCount() {
+      document.getElementById('region-count').textContent = `regions: ${regions.length}`;
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -298,6 +315,31 @@
         }
       }
       return null;
+    }
+
+    // Find nearest splittable region to a point
+    function findNearestSplittable(px, py) {
+      const nx = px / width;
+      const ny = py / height;
+      
+      let best = null;
+      let bestDist = Infinity;
+      
+      for (const region of regions) {
+        if (!region.canSplit()) continue;
+        
+        // Distance to region center
+        const cx = region.x + region.w / 2;
+        const cy = region.y + region.h / 2;
+        const dist = Math.hypot(nx - cx, ny - cy);
+        
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = region;
+        }
+      }
+      
+      return best;
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -348,8 +390,21 @@
         splitVertical = random() < 0.5;
       }
       
-      // Pick split ratio (biased away from edges)
-      const ratio = 0.3 + random() * 0.4; // 0.3 to 0.7
+      // Pick split ratio with variety
+      let ratio;
+      const r = random();
+      if (r < 0.1) {
+        // 10%: golden ratio-ish split
+        ratio = random() < 0.5 ? 0.382 : 0.618;
+      } else if (r < 0.2) {
+        // 10%: more extreme asymmetric
+        ratio = 0.2 + random() * 0.15; // 0.2 to 0.35
+      } else if (r < 0.3) {
+        ratio = 0.65 + random() * 0.15; // 0.65 to 0.8
+      } else {
+        // 70%: standard range
+        ratio = 0.35 + random() * 0.3; // 0.35 to 0.65
+      }
       
       // Create two child regions
       const depth = region.depth + 1;
@@ -428,6 +483,7 @@
       );
       
       render();
+      updateRegionCount();
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -438,12 +494,24 @@
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
       
-      const region = findRegionAt(px, py);
-      if (region) {
-        if (subdivideRegion(region)) {
-          render();
-        }
+      let region = findRegionAt(px, py);
+      
+      // If clicked region can't split, find nearest splittable
+      if (region && !region.canSplit()) {
+        region = findNearestSplittable(px, py);
       }
+      
+      if (region && subdivideRegion(region)) {
+        render();
+        updateRegionCount();
+      }
+    }
+
+    // Touch support
+    function handleTouch(e) {
+      e.preventDefault();
+      const touch = e.touches[0];
+      handleClick({ clientX: touch.clientX, clientY: touch.clientY });
     }
 
     function handleKeydown(e) {
