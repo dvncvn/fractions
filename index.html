@@ -50,6 +50,48 @@
       color: rgba(255,255,255,0.3);
       pointer-events: none;
     }
+    #palette-display {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 4px;
+      pointer-events: none;
+    }
+    .palette-swatch {
+      width: 28px;
+      height: 28px;
+      border-radius: 4px;
+      border: 2px solid transparent;
+      position: relative;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
+    .palette-swatch.locked {
+      border-color: rgba(255,255,255,0.8);
+    }
+    .palette-swatch .lock-icon {
+      position: absolute;
+      bottom: -6px;
+      right: -6px;
+      font-size: 10px;
+      background: rgba(0,0,0,0.7);
+      border-radius: 50%;
+      width: 14px;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+    }
+    .palette-swatch .key-hint {
+      position: absolute;
+      top: -8px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+      font-size: 9px;
+      color: rgba(255,255,255,0.5);
+    }
   </style>
 </head>
 <body>
@@ -57,15 +99,21 @@
   <div id="help">
     <strong>controls</strong><br>
     click — subdivide region<br>
+    M — toggle drag mode<br>
     R — reset (new seed)<br>
     U — undo<br>
     P — next palette<br>
-    D — toggle special splits<br>
+    D — toggle L-splits<br>
+    G — toggle greyscale<br>
+    C — toggle custom palette<br>
+    Space — regenerate colors<br>
+    1-5 — lock/unlock color<br>
     S — save PNG<br>
     H — toggle help
   </div>
   <div id="seed-display"></div>
   <div id="region-count"></div>
+  <div id="palette-display"></div>
 
   <script>
     // ═══════════════════════════════════════════════════════════════
@@ -152,8 +200,28 @@
     const MIN_DIMENSION = 24; // minimum px dimension
     const MAX_ASPECT_RATIO = 8;
     const MAX_HISTORY = 100;
-    const SPECIAL_SPLIT_CHANCE = 0.12; // 12% chance for diagonal/L splits
+    const SPECIAL_SPLIT_CHANCE = 0.12; // 12% chance for L splits
     let specialSplitsEnabled = true;
+
+    // Drag mode state
+    let dragMode = false;
+    let isDragging = false;
+    let lastDragRegion = null;
+    let dragThrottleTime = 0;
+    const DRAG_THROTTLE_MS = 50;
+
+    // Color mode
+    let colorMode = 'color'; // 'color' or 'greyscale'
+
+    // Custom palette generator state
+    let useCustomPalette = false;
+    let customPalette = {
+      name: 'Custom',
+      background: '#1a1a1a',
+      colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557'],
+      stroke: null
+    };
+    let lockedColors = [false, false, false, false, false];
 
     // ═══════════════════════════════════════════════════════════════
     // REGION CLASS (supports both rects and polygons)
@@ -294,10 +362,15 @@
       window.addEventListener('resize', handleResize);
       canvas.addEventListener('click', handleClick);
       canvas.addEventListener('touchstart', handleTouch, { passive: false });
+      canvas.addEventListener('mousedown', handleMouseDown);
+      canvas.addEventListener('mousemove', handleMouseMove);
+      canvas.addEventListener('mouseup', handleMouseUp);
+      canvas.addEventListener('mouseleave', handleMouseUp);
       window.addEventListener('keydown', handleKeydown);
       
       render();
       updateRegionCount();
+      renderPaletteUI();
     }
 
     function setupCanvas() {
@@ -326,7 +399,7 @@
       history = [];
       regionIdCounter = 0;
       
-      const palette = PALETTES[paletteIndex];
+      const palette = getCurrentPalette();
       const initialColor = palette.colors[Math.floor(random() * palette.colors.length)];
       
       regions.push(new Region(0, 0, 1, 1, initialColor, 0));
@@ -336,10 +409,15 @@
       seed = Math.floor(Math.random() * 2147483647);
       random = mulberry32(seed);
       paletteIndex = Math.floor(random() * PALETTES.length);
+      if (useCustomPalette) {
+        generatePalette();
+        lockedColors = [false, false, false, false, false];
+      }
       resetComposition();
       updateSeedDisplay();
       updateRegionCount();
       render();
+      renderPaletteUI();
     }
 
     function updateSeedDisplay() {
@@ -352,23 +430,141 @@
       document.getElementById('region-count').textContent = `regions: ${regions.length}`;
     }
 
+    function renderPaletteUI() {
+      const container = document.getElementById('palette-display');
+      const palette = getCurrentPalette();
+      
+      if (!useCustomPalette) {
+        container.innerHTML = '';
+        return;
+      }
+      
+      container.innerHTML = palette.colors.map((color, i) => {
+        const displayColor = applyColorMode(color);
+        const isLocked = lockedColors[i];
+        return `
+          <div class="palette-swatch ${isLocked ? 'locked' : ''}" style="background: ${displayColor}">
+            <span class="key-hint">${i + 1}</span>
+            ${isLocked ? '<span class="lock-icon">🔒</span>' : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // COLOR HELPERS
+    // ═══════════════════════════════════════════════════════════════
+    function applyColorMode(hex) {
+      if (colorMode === 'greyscale') {
+        // Convert to luminance-based grey
+        const r = parseInt(hex.slice(1,3), 16);
+        const g = parseInt(hex.slice(3,5), 16);
+        const b = parseInt(hex.slice(5,7), 16);
+        const grey = Math.round(0.299*r + 0.587*g + 0.114*b);
+        return `rgb(${grey},${grey},${grey})`;
+      }
+      return hex;
+    }
+
+    // HSL to Hex conversion
+    function hslToHex(h, s, l) {
+      h = ((h % 360) + 360) % 360; // Normalize hue
+      s = Math.max(0, Math.min(1, s));
+      l = Math.max(0, Math.min(1, l));
+      
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+      const m = l - c / 2;
+      
+      let r, g, b;
+      if (h < 60) { r = c; g = x; b = 0; }
+      else if (h < 120) { r = x; g = c; b = 0; }
+      else if (h < 180) { r = 0; g = c; b = x; }
+      else if (h < 240) { r = 0; g = x; b = c; }
+      else if (h < 300) { r = x; g = 0; b = c; }
+      else { r = c; g = 0; b = x; }
+      
+      const toHex = v => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+      return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+    }
+
+    // Generate a random harmonious palette
+    function generatePalette() {
+      const baseHue = random() * 360;
+      const strategy = Math.floor(random() * 4);
+      
+      let hues = [];
+      switch (strategy) {
+        case 0: // Analogous
+          hues = [baseHue, baseHue + 30, baseHue - 30, baseHue + 60, baseHue - 60];
+          break;
+        case 1: // Complementary
+          hues = [baseHue, baseHue, baseHue + 180, baseHue + 180, baseHue];
+          break;
+        case 2: // Triadic
+          hues = [baseHue, baseHue + 120, baseHue + 240, baseHue, baseHue + 120];
+          break;
+        case 3: // Split-complementary
+          hues = [baseHue, baseHue + 150, baseHue + 210, baseHue, baseHue + 180];
+          break;
+      }
+      
+      // Generate colors with varied saturation and lightness
+      const newColors = hues.map((hue, i) => {
+        if (lockedColors[i]) return customPalette.colors[i];
+        const sat = 0.5 + random() * 0.4; // 0.5 - 0.9
+        const lit = 0.35 + random() * 0.35; // 0.35 - 0.7
+        return hslToHex(hue, sat, lit);
+      });
+      
+      // Generate background (dark or light)
+      const bgLight = random() < 0.7; // 70% dark backgrounds
+      const bgLit = bgLight ? 0.08 + random() * 0.08 : 0.92 + random() * 0.06;
+      const bgSat = random() * 0.15;
+      const bgHue = baseHue + (random() - 0.5) * 60;
+      
+      customPalette.colors = newColors;
+      customPalette.background = hslToHex(bgHue, bgSat, bgLit);
+      customPalette.stroke = null;
+    }
+
+    // Regenerate only unlocked colors
+    function regenerateUnlockedColors() {
+      const baseHue = random() * 360;
+      
+      for (let i = 0; i < 5; i++) {
+        if (!lockedColors[i]) {
+          const hueOffset = (random() - 0.5) * 120;
+          const sat = 0.5 + random() * 0.4;
+          const lit = 0.35 + random() * 0.35;
+          customPalette.colors[i] = hslToHex(baseHue + hueOffset, sat, lit);
+        }
+      }
+    }
+
+    // Get current active palette
+    function getCurrentPalette() {
+      return useCustomPalette ? customPalette : PALETTES[paletteIndex];
+    }
+
     // ═══════════════════════════════════════════════════════════════
     // RENDERING
     // ═══════════════════════════════════════════════════════════════
     function render() {
-      const palette = PALETTES[paletteIndex];
+      const palette = getCurrentPalette();
       
       // Clear with background
-      ctx.fillStyle = palette.background;
+      ctx.fillStyle = applyColorMode(palette.background);
       ctx.fillRect(0, 0, width, height);
       
       // Draw all regions
       for (const region of regions) {
-        ctx.fillStyle = region.color;
+        ctx.fillStyle = applyColorMode(region.color);
         
         if (region.type === 'rect') {
           const b = region.getBounds();
-          ctx.fillRect(b.x, b.y, b.w, b.h);
+          // Expand rect slightly to prevent anti-aliasing gaps
+          ctx.fillRect(b.x - 0.5, b.y - 0.5, b.w + 1, b.h + 1);
           
           // Optional stroke
           if (palette.stroke) {
@@ -443,7 +639,7 @@
     // SUBDIVISION
     // ═══════════════════════════════════════════════════════════════
     function pickSplitColor(parentColor) {
-      const palette = PALETTES[paletteIndex];
+      const palette = getCurrentPalette();
       const colors = palette.colors;
       
       // Sometimes inherit parent color
@@ -478,7 +674,7 @@
       // Decide split type
       let splitType = 'axis';
       if (canDoSpecial && largeEnough && random() < SPECIAL_SPLIT_CHANCE) {
-        splitType = random() < 0.6 ? 'diagonal' : 'lstep';
+        splitType = 'lstep';
       }
 
       // Save state for undo
@@ -487,9 +683,7 @@
       const depth = region.depth + 1;
       let newRegions;
 
-      if (splitType === 'diagonal') {
-        newRegions = diagonalSplit(region, depth);
-      } else if (splitType === 'lstep') {
+      if (splitType === 'lstep') {
         newRegions = lStepSplit(region, depth);
       } else {
         newRegions = axisSplit(region, depth);
@@ -555,47 +749,6 @@
       if (r1Aspect > MAX_ASPECT_RATIO || r2Aspect > MAX_ASPECT_RATIO) {
         return null;
       }
-      
-      return [r1, r2];
-    }
-
-    // Diagonal split: rect -> two triangles
-    function diagonalSplit(region, depth) {
-      const x = region.x, y = region.y;
-      const w = region.w, h = region.h;
-      
-      // Pick diagonal direction
-      const dir = random() < 0.5 ? 0 : 1;
-      
-      let tri1, tri2;
-      if (dir === 0) {
-        // Top-left to bottom-right diagonal
-        tri1 = [
-          { x: x, y: y },
-          { x: x + w, y: y },
-          { x: x + w, y: y + h }
-        ];
-        tri2 = [
-          { x: x, y: y },
-          { x: x + w, y: y + h },
-          { x: x, y: y + h }
-        ];
-      } else {
-        // Top-right to bottom-left diagonal
-        tri1 = [
-          { x: x, y: y },
-          { x: x + w, y: y },
-          { x: x, y: y + h }
-        ];
-        tri2 = [
-          { x: x + w, y: y },
-          { x: x + w, y: y + h },
-          { x: x, y: y + h }
-        ];
-      }
-      
-      const r1 = new Region(tri1, pickSplitColor(region.color), depth);
-      const r2 = new Region(tri2, pickSplitColor(region.color), depth);
       
       return [r1, r2];
     }
@@ -752,6 +905,89 @@
       handleClick({ clientX: touch.clientX, clientY: touch.clientY });
     }
 
+    // Drag mode handlers
+    function handleMouseDown(e) {
+      if (!dragMode) return;
+      isDragging = true;
+      lastDragRegion = null;
+      saveHistory(); // Save initial state for entire drag
+      handleDragAt(e.clientX, e.clientY);
+    }
+
+    function handleMouseMove(e) {
+      if (!dragMode || !isDragging) return;
+      
+      // Throttle
+      const now = Date.now();
+      if (now - dragThrottleTime < DRAG_THROTTLE_MS) return;
+      dragThrottleTime = now;
+      
+      handleDragAt(e.clientX, e.clientY);
+    }
+
+    function handleMouseUp() {
+      if (!dragMode) return;
+      isDragging = false;
+      lastDragRegion = null;
+    }
+
+    function handleDragAt(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      
+      let region = findRegionAt(px, py);
+      
+      // Skip if same region as last drag point
+      if (region === lastDragRegion) return;
+      
+      // If region can't split, find nearest splittable
+      if (region && !region.canSplit()) {
+        region = findNearestSplittable(px, py);
+      }
+      
+      if (region && subdivideRegionNoPush(region)) {
+        lastDragRegion = region;
+        render();
+        updateRegionCount();
+      }
+    }
+
+    // Subdivide without pushing to history (for drag mode)
+    function subdivideRegionNoPush(region) {
+      if (!region.canSplit()) {
+        return false;
+      }
+
+      const canDoSpecial = specialSplitsEnabled && region.type === 'rect';
+      const b = region.getBounds();
+      const minSpecialSize = MIN_DIMENSION * 3;
+      const largeEnough = Math.min(b.w, b.h) >= minSpecialSize;
+      
+      let splitType = 'axis';
+      if (canDoSpecial && largeEnough && random() < SPECIAL_SPLIT_CHANCE) {
+        splitType = 'lstep';
+      }
+
+      const depth = region.depth + 1;
+      let newRegions;
+
+      if (splitType === 'lstep') {
+        newRegions = lStepSplit(region, depth);
+      } else {
+        newRegions = axisSplit(region, depth);
+      }
+
+      if (!newRegions) {
+        return false;
+      }
+      
+      const idx = regions.indexOf(region);
+      regions.splice(idx, 1, ...newRegions);
+      
+      return true;
+    }
+
     function handleKeydown(e) {
       const key = e.key.toLowerCase();
       
@@ -763,13 +999,58 @@
           undo();
           break;
         case 'p':
-          paletteIndex = (paletteIndex + 1) % PALETTES.length;
-          console.log(`Palette: ${PALETTES[paletteIndex].name}`);
+          if (useCustomPalette) {
+            generatePalette();
+            lockedColors = [false, false, false, false, false];
+          } else {
+            paletteIndex = (paletteIndex + 1) % PALETTES.length;
+          }
+          console.log(`Palette: ${getCurrentPalette().name}`);
           render();
+          renderPaletteUI();
           break;
         case 'd':
           specialSplitsEnabled = !specialSplitsEnabled;
           console.log(`Special splits: ${specialSplitsEnabled ? 'ON' : 'OFF'}`);
+          break;
+        case 'm':
+          dragMode = !dragMode;
+          console.log(`Drag mode: ${dragMode ? 'ON' : 'OFF'}`);
+          break;
+        case 'g':
+          colorMode = colorMode === 'color' ? 'greyscale' : 'color';
+          console.log(`Color mode: ${colorMode}`);
+          render();
+          renderPaletteUI();
+          break;
+        case 'c':
+          useCustomPalette = !useCustomPalette;
+          if (useCustomPalette) {
+            generatePalette();
+          }
+          console.log(`Custom palette: ${useCustomPalette ? 'ON' : 'OFF'}`);
+          render();
+          renderPaletteUI();
+          break;
+        case ' ':
+          e.preventDefault();
+          if (useCustomPalette) {
+            regenerateUnlockedColors();
+            render();
+            renderPaletteUI();
+          }
+          break;
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5':
+          if (useCustomPalette) {
+            const idx = parseInt(key) - 1;
+            lockedColors[idx] = !lockedColors[idx];
+            console.log(`Color ${key}: ${lockedColors[idx] ? 'LOCKED' : 'unlocked'}`);
+            renderPaletteUI();
+          }
           break;
         case 's':
           saveImage();
