@@ -136,50 +136,42 @@
       {
         name: 'Bauhaus',
         background: '#1a1a1a',
-        colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557'],
-        stroke: null
+        colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557']
       },
       {
         name: 'Sunset',
         background: '#0D1B2A',
-        colors: ['#FF6B35', '#F7C59F', '#EFEFD0', '#004E89', '#1B998B'],
-        stroke: null
+        colors: ['#FF6B35', '#F7C59F', '#EFEFD0', '#004E89', '#1B998B']
       },
       {
         name: 'Mono',
         background: '#FAFAFA',
-        colors: ['#111111', '#333333', '#666666', '#999999', '#CCCCCC'],
-        stroke: '#000000'
+        colors: ['#111111', '#333333', '#666666', '#999999', '#CCCCCC']
       },
       {
         name: 'Neon',
         background: '#0a0a0a',
-        colors: ['#FF00FF', '#00FFFF', '#FFFF00', '#FF0080', '#80FF00'],
-        stroke: null
+        colors: ['#FF00FF', '#00FFFF', '#FFFF00', '#FF0080', '#80FF00']
       },
       {
         name: 'Earth',
         background: '#2C3E50',
-        colors: ['#E74C3C', '#ECF0F1', '#F39C12', '#27AE60', '#8E44AD'],
-        stroke: null
+        colors: ['#E74C3C', '#ECF0F1', '#F39C12', '#27AE60', '#8E44AD']
       },
       {
         name: 'Paper',
         background: '#F5F5DC',
-        colors: ['#2D3436', '#D63031', '#0984E3', '#00B894', '#FDCB6E'],
-        stroke: '#2D3436'
+        colors: ['#2D3436', '#D63031', '#0984E3', '#00B894', '#FDCB6E']
       },
       {
         name: 'Night',
         background: '#121212',
-        colors: ['#BB86FC', '#03DAC6', '#CF6679', '#3700B3', '#018786'],
-        stroke: null
+        colors: ['#BB86FC', '#03DAC6', '#CF6679', '#3700B3', '#018786']
       },
       {
         name: 'Bold',
         background: '#000000',
-        colors: ['#FF0000', '#FFFFFF', '#0000FF', '#FFFF00', '#00FF00'],
-        stroke: '#FFFFFF'
+        colors: ['#FF0000', '#FFFFFF', '#0000FF', '#FFFF00', '#00FF00']
       }
     ];
 
@@ -219,8 +211,7 @@
     let customPalette = {
       name: 'Custom',
       background: '#1a1a1a',
-      colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557'],
-      stroke: null
+      colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557']
     };
     let lockedColors = [false, false, false, false, false];
 
@@ -536,7 +527,6 @@
       
       customPalette.colors = newColors;
       customPalette.background = hslToHex(bgHue, bgSat, bgLit);
-      customPalette.stroke = null;
     }
 
     // Regenerate only unlocked colors
@@ -585,17 +575,10 @@
         
         if (region.type === 'rect') {
           const b = region.getBounds();
-          // Expand rect slightly to prevent anti-aliasing gaps
-          ctx.fillRect(b.x - 0.5, b.y - 0.5, b.w + 1, b.h + 1);
-          
-          // Optional stroke
-          if (palette.stroke) {
-            ctx.strokeStyle = palette.stroke;
-            ctx.lineWidth = 1;
-            ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
-          }
+          // Expand rect to eliminate anti-aliasing gaps
+          ctx.fillRect(Math.floor(b.x) - 1, Math.floor(b.y) - 1, Math.ceil(b.w) + 2, Math.ceil(b.h) + 2);
         } else {
-          // Polygon
+          // Polygon - no stroke, just fill
           const pts = region.getPixelPoints();
           ctx.beginPath();
           ctx.moveTo(pts[0].x, pts[0].y);
@@ -604,13 +587,6 @@
           }
           ctx.closePath();
           ctx.fill();
-          
-          // Optional stroke
-          if (palette.stroke) {
-            ctx.strokeStyle = palette.stroke;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-          }
         }
       }
     }
