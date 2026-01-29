@@ -569,21 +569,25 @@
       ctx.fillStyle = applyColorMode(palette.background);
       ctx.fillRect(0, 0, width, height);
       
-      // Draw all regions
+      // Draw all regions with pixel-perfect coordinates
       for (const region of regions) {
         ctx.fillStyle = applyColorMode(region.color);
         
         if (region.type === 'rect') {
           const b = region.getBounds();
-          // Expand rect to eliminate anti-aliasing gaps
-          ctx.fillRect(Math.floor(b.x) - 1, Math.floor(b.y) - 1, Math.ceil(b.w) + 2, Math.ceil(b.h) + 2);
+          // Snap to integer pixels for crisp edges
+          const x = Math.round(b.x);
+          const y = Math.round(b.y);
+          const x2 = Math.round(b.x + b.w);
+          const y2 = Math.round(b.y + b.h);
+          ctx.fillRect(x, y, x2 - x, y2 - y);
         } else {
-          // Polygon - no stroke, just fill
+          // Polygon - snap points to integers
           const pts = region.getPixelPoints();
           ctx.beginPath();
-          ctx.moveTo(pts[0].x, pts[0].y);
+          ctx.moveTo(Math.round(pts[0].x), Math.round(pts[0].y));
           for (let i = 1; i < pts.length; i++) {
-            ctx.lineTo(pts[i].x, pts[i].y);
+            ctx.lineTo(Math.round(pts[i].x), Math.round(pts[i].y));
           }
           ctx.closePath();
           ctx.fill();
