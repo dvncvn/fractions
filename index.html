@@ -558,6 +558,17 @@
       return useCustomPalette ? customPalette : PALETTES[paletteIndex];
     }
 
+    // Recolor all existing regions with current palette
+    function recolorRegions() {
+      const palette = getCurrentPalette();
+      const colors = palette.colors;
+      
+      for (const region of regions) {
+        // Assign a new color from current palette
+        region.color = colors[Math.floor(random() * colors.length)];
+      }
+    }
+
     // ═══════════════════════════════════════════════════════════════
     // RENDERING
     // ═══════════════════════════════════════════════════════════════
@@ -1016,6 +1027,7 @@
           } else {
             paletteIndex = (paletteIndex + 1) % PALETTES.length;
           }
+          recolorRegions();
           console.log(`Palette: ${getCurrentPalette().name}`);
           render();
           renderPaletteUI();
@@ -1046,6 +1058,7 @@
           if (useCustomPalette) {
             generatePalette();
           }
+          recolorRegions();
           console.log(`Custom palette: ${useCustomPalette ? 'ON' : 'OFF'}`);
           render();
           renderPaletteUI();
@@ -1054,6 +1067,7 @@
           e.preventDefault();
           if (useCustomPalette) {
             regenerateUnlockedColors();
+            recolorRegions();
             render();
             renderPaletteUI();
           }
