@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>click-subdivide</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { 
+      width: 100%; 
+      height: 100%; 
+      overflow: hidden; 
+      background: #000;
+    }
+    canvas { 
+      display: block; 
+      cursor: crosshair;
+    }
+    #help {
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+      font-size: 11px;
+      color: rgba(255,255,255,0.6);
+      background: rgba(0,0,0,0.7);
+      padding: 10px 14px;
+      border-radius: 4px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s;
+      line-height: 1.6;
+    }
+    #help.visible { opacity: 1; }
+    #seed-display {
+      position: fixed;
+      bottom: 12px;
+      right: 12px;
+      font-family: 'SF Mono', 'Monaco', 'Consolas', monospace;
+      font-size: 10px;
+      color: rgba(255,255,255,0.3);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="help">
+    <strong>controls</strong><br>
+    click — subdivide region<br>
+    R — reset (new seed)<br>
+    U — undo<br>
+    P — next palette<br>
+    S — save PNG<br>
+    H — toggle help
+  </div>
+  <div id="seed-display"></div>
+
+  <script>
+    // ═══════════════════════════════════════════════════════════════
+    // SEEDED PRNG (mulberry32)
+    // ═══════════════════════════════════════════════════════════════
+    function mulberry32(seed) {
+      return function() {
+        let t = seed += 0x6D2B79F5;
+        t = Math.imul(t ^ t >>> 15, t | 1);
+        t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // COLOR PALETTES
+    // ═══════════════════════════════════════════════════════════════
+    const PALETTES = [
+      {
+        name: 'Bauhaus',
+        background: '#1a1a1a',
+        colors: ['#E63946', '#F1FAEE', '#A8DADC', '#457B9D', '#1D3557'],
+        stroke: null
+      },
+      {
+        name: 'Sunset',
+        background: '#0D1B2A',
+        colors: ['#FF6B35', '#F7C59F', '#EFEFD0', '#004E89', '#1B998B'],
+        stroke: null
+      },
+      {
+        name: 'Mono',
+        background: '#FAFAFA',
+        colors: ['#111111', '#333333', '#666666', '#999999', '#CCCCCC'],
+        stroke: '#000000'
+      },
+      {
+        name: 'Neon',
+        background: '#0a0a0a',
+        colors: ['#FF00FF', '#00FFFF', '#FFFF00', '#FF0080', '#80FF00'],
+        stroke: null
+      },
+      {
+        name: 'Earth',
+        background: '#2C3E50',
+        colors: ['#E74C3C', '#ECF0F1', '#F39C12', '#27AE60', '#8E44AD'],
+        stroke: null
+      },
+      {
+        name: 'Paper',
+        background: '#F5F5DC',
+        colors: ['#2D3436', '#D63031', '#0984E3', '#00B894', '#FDCB6E'],
+        stroke: '#2D3436'
+      },
+      {
+        name: 'Night',
+        background: '#121212',
+        colors: ['#BB86FC', '#03DAC6', '#CF6679', '#3700B3', '#018786'],
+        stroke: null
+      },
+      {
+        name: 'Bold',
+        background: '#000000',
+        colors: ['#FF0000', '#FFFFFF', '#0000FF', '#FFFF00', '#00FF00'],
+        stroke: '#FFFFFF'
+      }
+    ];
+
+    // ═══════════════════════════════════════════════════════════════
+    // STATE
+    // ═══════════════════════════════════════════════════════════════
+    let canvas, ctx;
+    let dpr = 1;
+    let width = 0, height = 0;
+    
+    let seed = 0;
+    let random = null;
+    let paletteIndex = 0;
+    let regions = [];
+    let history = [];
+    let regionIdCounter = 0;
+    let helpVisible = false;
+
+    const MIN_DIMENSION = 24; // minimum px dimension
+    const MAX_ASPECT_RATIO = 8;
+    const MAX_HISTORY = 100;
+
+    // ═══════════════════════════════════════════════════════════════
+    // REGION CLASS
+    // ═══════════════════════════════════════════════════════════════
+    class Region {
+      constructor(x, y, w, h, color, depth = 0) {
+        this.id = regionIdCounter++;
+        // Normalized coordinates (0-1)
+        this.x = x;
+        this.y = y;
+        this.w = w;
+        this.h = h;
+        this.color = color;
+        this.depth = depth;
+      }
+
+      // Get pixel bounds
+      getBounds() {
+        return {
+          x: this.x * width,
+          y: this.y * height,
+          w: this.w * width,
+          h: this.h * height
+        };
+      }
+
+      // Check if point (in normalized coords) is inside
+      contains(nx, ny) {
+        return nx >= this.x && nx < this.x + this.w &&
+               ny >= this.y && ny < this.y + this.h;
+      }
+
+      // Check if splittable (meets minimum size)
+      canSplit() {
+        const b = this.getBounds();
+        return Math.min(b.w, b.h) >= MIN_DIMENSION * 2;
+      }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // INITIALIZATION
+    // ═══════════════════════════════════════════════════════════════
+    function init() {
+      canvas = document.getElementById('canvas');
+      ctx = canvas.getContext('2d');
+      
+      // Parse seed from URL or generate random
+      const params = new URLSearchParams(window.location.search);
+      const urlSeed = params.get('seed');
+      seed = urlSeed ? parseInt(urlSeed, 10) : Math.floor(Math.random() * 2147483647);
+      
+      // Initialize PRNG
+      random = mulberry32(seed);
+      
+      // Pick random starting palette
+      paletteIndex = Math.floor(random() * PALETTES.length);
+      
+      setupCanvas();
+      resetComposition();
+      updateSeedDisplay();
+      
+      // Event listeners
+      window.addEventListener('resize', handleResize);
+      canvas.addEventListener('click', handleClick);
+      window.addEventListener('keydown', handleKeydown);
+      
+      render();
+    }
+
+    function setupCanvas() {
+      dpr = window.devicePixelRatio || 1;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+      canvas.style.width = width + 'px';
+      canvas.style.height = height + 'px';
+      
+      ctx.scale(dpr, dpr);
+    }
+
+    function handleResize() {
+      setupCanvas();
+      render();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // COMPOSITION
+    // ═══════════════════════════════════════════════════════════════
+    function resetComposition() {
+      regions = [];
+      history = [];
+      regionIdCounter = 0;
+      
+      const palette = PALETTES[paletteIndex];
+      const initialColor = palette.colors[Math.floor(random() * palette.colors.length)];
+      
+      regions.push(new Region(0, 0, 1, 1, initialColor, 0));
+    }
+
+    function fullReset() {
+      seed = Math.floor(Math.random() * 2147483647);
+      random = mulberry32(seed);
+      paletteIndex = Math.floor(random() * PALETTES.length);
+      resetComposition();
+      updateSeedDisplay();
+      render();
+    }
+
+    function updateSeedDisplay() {
+      document.getElementById('seed-display').textContent = `seed: ${seed}`;
+      // Also log to console
+      console.log(`Seed: ${seed} | Palette: ${PALETTES[paletteIndex].name}`);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // RENDERING
+    // ═══════════════════════════════════════════════════════════════
+    function render() {
+      const palette = PALETTES[paletteIndex];
+      
+      // Clear with background
+      ctx.fillStyle = palette.background;
+      ctx.fillRect(0, 0, width, height);
+      
+      // Draw all regions
+      for (const region of regions) {
+        const b = region.getBounds();
+        
+        ctx.fillStyle = region.color;
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        
+        // Optional stroke
+        if (palette.stroke) {
+          ctx.strokeStyle = palette.stroke;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+        }
+      }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // HIT TESTING
+    // ═══════════════════════════════════════════════════════════════
+    function findRegionAt(px, py) {
+      // Convert to normalized coordinates
+      const nx = px / width;
+      const ny = py / height;
+      
+      // Find topmost (last in array) region containing point
+      for (let i = regions.length - 1; i >= 0; i--) {
+        if (regions[i].contains(nx, ny)) {
+          return regions[i];
+        }
+      }
+      return null;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SUBDIVISION
+    // ═══════════════════════════════════════════════════════════════
+    function pickSplitColor(parentColor) {
+      const palette = PALETTES[paletteIndex];
+      const colors = palette.colors;
+      
+      // Sometimes inherit parent color
+      if (random() < 0.3) {
+        return parentColor;
+      }
+      
+      // Pick a different color
+      let attempts = 0;
+      let color;
+      do {
+        color = colors[Math.floor(random() * colors.length)];
+        attempts++;
+      } while (color === parentColor && attempts < 5);
+      
+      return color;
+    }
+
+    function subdivideRegion(region) {
+      if (!region.canSplit()) {
+        return false;
+      }
+
+      // Save state for undo
+      saveHistory();
+
+      const b = region.getBounds();
+      
+      // Decide split direction based on aspect ratio + randomness
+      const aspectRatio = b.w / b.h;
+      let splitVertical;
+      
+      if (aspectRatio > 1.5) {
+        // Wide region - prefer vertical split
+        splitVertical = random() < 0.8;
+      } else if (aspectRatio < 0.67) {
+        // Tall region - prefer horizontal split
+        splitVertical = random() < 0.2;
+      } else {
+        // Square-ish - random
+        splitVertical = random() < 0.5;
+      }
+      
+      // Pick split ratio (biased away from edges)
+      const ratio = 0.3 + random() * 0.4; // 0.3 to 0.7
+      
+      // Create two child regions
+      const depth = region.depth + 1;
+      let r1, r2;
+      
+      if (splitVertical) {
+        const splitW = region.w * ratio;
+        r1 = new Region(
+          region.x, region.y,
+          splitW, region.h,
+          pickSplitColor(region.color), depth
+        );
+        r2 = new Region(
+          region.x + splitW, region.y,
+          region.w - splitW, region.h,
+          pickSplitColor(region.color), depth
+        );
+      } else {
+        const splitH = region.h * ratio;
+        r1 = new Region(
+          region.x, region.y,
+          region.w, splitH,
+          pickSplitColor(region.color), depth
+        );
+        r2 = new Region(
+          region.x, region.y + splitH,
+          region.w, region.h - splitH,
+          pickSplitColor(region.color), depth
+        );
+      }
+      
+      // Check aspect ratio constraints
+      const r1Bounds = r1.getBounds();
+      const r2Bounds = r2.getBounds();
+      
+      const r1Aspect = Math.max(r1Bounds.w / r1Bounds.h, r1Bounds.h / r1Bounds.w);
+      const r2Aspect = Math.max(r2Bounds.w / r2Bounds.h, r2Bounds.h / r2Bounds.w);
+      
+      if (r1Aspect > MAX_ASPECT_RATIO || r2Aspect > MAX_ASPECT_RATIO) {
+        // Would create sliver - undo history save and abort
+        history.pop();
+        return false;
+      }
+      
+      // Replace parent with children
+      const idx = regions.indexOf(region);
+      regions.splice(idx, 1, r1, r2);
+      
+      return true;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // HISTORY (UNDO)
+    // ═══════════════════════════════════════════════════════════════
+    function saveHistory() {
+      // Deep clone regions
+      const snapshot = regions.map(r => ({
+        x: r.x, y: r.y, w: r.w, h: r.h,
+        color: r.color, depth: r.depth
+      }));
+      
+      history.push(snapshot);
+      
+      // Limit history size
+      if (history.length > MAX_HISTORY) {
+        history.shift();
+      }
+    }
+
+    function undo() {
+      if (history.length === 0) return;
+      
+      const snapshot = history.pop();
+      regions = snapshot.map(data => 
+        new Region(data.x, data.y, data.w, data.h, data.color, data.depth)
+      );
+      
+      render();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // EVENT HANDLERS
+    // ═══════════════════════════════════════════════════════════════
+    function handleClick(e) {
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      
+      const region = findRegionAt(px, py);
+      if (region) {
+        if (subdivideRegion(region)) {
+          render();
+        }
+      }
+    }
+
+    function handleKeydown(e) {
+      const key = e.key.toLowerCase();
+      
+      switch (key) {
+        case 'r':
+          fullReset();
+          break;
+        case 'u':
+          undo();
+          break;
+        case 'p':
+          paletteIndex = (paletteIndex + 1) % PALETTES.length;
+          console.log(`Palette: ${PALETTES[paletteIndex].name}`);
+          render();
+          break;
+        case 's':
+          saveImage();
+          break;
+        case 'h':
+          helpVisible = !helpVisible;
+          document.getElementById('help').classList.toggle('visible', helpVisible);
+          break;
+      }
+    }
+
+    function saveImage() {
+      const link = document.createElement('a');
+      link.download = `subdivide-${seed}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // START
+    // ═══════════════════════════════════════════════════════════════
+    init();
+  </script>
+</body>
+</html>
