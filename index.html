@@ -100,6 +100,7 @@
     <strong>controls</strong><br>
     click — subdivide region<br>
     M — toggle drag mode<br>
+    A — toggle auto-evolve<br>
     R — reset (new seed)<br>
     U — undo<br>
     P — next palette<br>
@@ -222,6 +223,16 @@
       stroke: null
     };
     let lockedColors = [false, false, false, false, false];
+
+    // Auto-evolve mode state
+    let autoMode = false;
+    let autoTimer = null;
+    let autoClickCount = 0;
+    const AUTO_MIN_INTERVAL = 150;  // ms
+    const AUTO_MAX_INTERVAL = 600;  // ms
+    const AUTO_RESET_MIN = 80;      // clicks before potential reset
+    const AUTO_RESET_MAX = 200;     // max clicks before forced reset
+    let autoResetThreshold = 0;
 
     // ═══════════════════════════════════════════════════════════════
     // REGION CLASS (supports both rects and polygons)
@@ -1017,6 +1028,13 @@
           dragMode = !dragMode;
           console.log(`Drag mode: ${dragMode ? 'ON' : 'OFF'}`);
           break;
+        case 'a':
+          if (autoMode) {
+            stopAutoMode();
+          } else {
+            startAutoMode();
+          }
+          break;
         case 'g':
           colorMode = colorMode === 'color' ? 'greyscale' : 'color';
           console.log(`Color mode: ${colorMode}`);
@@ -1060,6 +1078,96 @@
           document.getElementById('help').classList.toggle('visible', helpVisible);
           break;
       }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // AUTO-EVOLVE MODE
+    // ═══════════════════════════════════════════════════════════════
+    function startAutoMode() {
+      autoMode = true;
+      autoClickCount = 0;
+      autoResetThreshold = AUTO_RESET_MIN + Math.floor(random() * (AUTO_RESET_MAX - AUTO_RESET_MIN));
+      scheduleAutoClick();
+      console.log('Auto mode: ON');
+    }
+
+    function stopAutoMode() {
+      autoMode = false;
+      if (autoTimer) {
+        clearTimeout(autoTimer);
+        autoTimer = null;
+      }
+      console.log('Auto mode: OFF');
+    }
+
+    function scheduleAutoClick() {
+      if (!autoMode) return;
+      
+      const interval = AUTO_MIN_INTERVAL + random() * (AUTO_MAX_INTERVAL - AUTO_MIN_INTERVAL);
+      autoTimer = setTimeout(performAutoClick, interval);
+    }
+
+    function performAutoClick() {
+      if (!autoMode) return;
+      
+      autoClickCount++;
+      
+      // Check if we should reset
+      if (autoClickCount >= autoResetThreshold || regions.length > 1500) {
+        // Fade out effect would be nice, but for now just reset
+        autoClickCount = 0;
+        autoResetThreshold = AUTO_RESET_MIN + Math.floor(random() * (AUTO_RESET_MAX - AUTO_RESET_MIN));
+        
+        // Generate new seed and palette
+        seed = Math.floor(Math.random() * 2147483647);
+        random = mulberry32(seed);
+        
+        if (useCustomPalette) {
+          generatePalette();
+          lockedColors = [false, false, false, false, false];
+        } else {
+          paletteIndex = Math.floor(random() * PALETTES.length);
+        }
+        
+        resetComposition();
+        updateSeedDisplay();
+        updateRegionCount();
+        render();
+        renderPaletteUI();
+        
+        scheduleAutoClick();
+        return;
+      }
+      
+      // Pick a random splittable region (prefer larger ones)
+      const splittable = regions.filter(r => r.canSplit());
+      if (splittable.length === 0) {
+        // Nothing left to split, reset
+        autoClickCount = autoResetThreshold;
+        performAutoClick();
+        return;
+      }
+      
+      // Weight by area - larger regions more likely to be picked
+      const totalArea = splittable.reduce((sum, r) => sum + r.getArea(), 0);
+      let pick = random() * totalArea;
+      let chosen = splittable[0];
+      
+      for (const region of splittable) {
+        pick -= region.getArea();
+        if (pick <= 0) {
+          chosen = region;
+          break;
+        }
+      }
+      
+      // Subdivide
+      if (subdivideRegion(chosen)) {
+        render();
+        updateRegionCount();
+      }
+      
+      scheduleAutoClick();
     }
 
     function saveImage() {
