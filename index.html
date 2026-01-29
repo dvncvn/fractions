@@ -60,6 +60,7 @@
     R — reset (new seed)<br>
     U — undo<br>
     P — next palette<br>
+    D — toggle special splits<br>
     S — save PNG<br>
     H — toggle help
   </div>
@@ -151,36 +152,80 @@
     const MIN_DIMENSION = 24; // minimum px dimension
     const MAX_ASPECT_RATIO = 8;
     const MAX_HISTORY = 100;
+    const SPECIAL_SPLIT_CHANCE = 0.12; // 12% chance for diagonal/L splits
+    let specialSplitsEnabled = true;
 
     // ═══════════════════════════════════════════════════════════════
-    // REGION CLASS
+    // REGION CLASS (supports both rects and polygons)
     // ═══════════════════════════════════════════════════════════════
     class Region {
+      // For rect: pass x, y, w, h
+      // For polygon: pass points array as first arg, null for rest
       constructor(x, y, w, h, color, depth = 0) {
         this.id = regionIdCounter++;
-        // Normalized coordinates (0-1)
-        this.x = x;
-        this.y = y;
-        this.w = w;
-        this.h = h;
         this.color = color;
         this.depth = depth;
+        
+        if (Array.isArray(x)) {
+          // Polygon mode: x is points array [{x, y}, ...]
+          this.type = 'polygon';
+          this.points = x; // normalized coords
+          this.color = y;  // second arg is color
+          this.depth = w || 0; // third arg is depth
+        } else {
+          // Rectangle mode
+          this.type = 'rect';
+          this.x = x;
+          this.y = y;
+          this.w = w;
+          this.h = h;
+        }
       }
 
-      // Get pixel bounds
+      // Get bounding box (pixel coords)
       getBounds() {
-        return {
-          x: this.x * width,
-          y: this.y * height,
-          w: this.w * width,
-          h: this.h * height
-        };
+        if (this.type === 'rect') {
+          return {
+            x: this.x * width,
+            y: this.y * height,
+            w: this.w * width,
+            h: this.h * height
+          };
+        } else {
+          // Compute bounding box of polygon
+          let minX = Infinity, minY = Infinity;
+          let maxX = -Infinity, maxY = -Infinity;
+          for (const p of this.points) {
+            minX = Math.min(minX, p.x);
+            minY = Math.min(minY, p.y);
+            maxX = Math.max(maxX, p.x);
+            maxY = Math.max(maxY, p.y);
+          }
+          return {
+            x: minX * width,
+            y: minY * height,
+            w: (maxX - minX) * width,
+            h: (maxY - minY) * height
+          };
+        }
+      }
+
+      // Get pixel points for polygon
+      getPixelPoints() {
+        if (this.type === 'polygon') {
+          return this.points.map(p => ({ x: p.x * width, y: p.y * height }));
+        }
+        return null;
       }
 
       // Check if point (in normalized coords) is inside
       contains(nx, ny) {
-        return nx >= this.x && nx < this.x + this.w &&
-               ny >= this.y && ny < this.y + this.h;
+        if (this.type === 'rect') {
+          return nx >= this.x && nx < this.x + this.w &&
+                 ny >= this.y && ny < this.y + this.h;
+        } else {
+          return pointInPolygon(nx, ny, this.points);
+        }
       }
 
       // Check if splittable (meets minimum size)
@@ -188,6 +233,39 @@
         const b = this.getBounds();
         return Math.min(b.w, b.h) >= MIN_DIMENSION * 2;
       }
+
+      // Get area (normalized)
+      getArea() {
+        if (this.type === 'rect') {
+          return this.w * this.h;
+        } else {
+          return polygonArea(this.points);
+        }
+      }
+    }
+
+    // Point-in-polygon test (ray casting)
+    function pointInPolygon(x, y, points) {
+      let inside = false;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const xi = points[i].x, yi = points[i].y;
+        const xj = points[j].x, yj = points[j].y;
+        
+        if (((yi > y) !== (yj > y)) &&
+            (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    }
+
+    // Polygon area (shoelace formula)
+    function polygonArea(points) {
+      let area = 0;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        area += (points[j].x + points[i].x) * (points[j].y - points[i].y);
+      }
+      return Math.abs(area / 2);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -286,16 +364,35 @@
       
       // Draw all regions
       for (const region of regions) {
-        const b = region.getBounds();
-        
         ctx.fillStyle = region.color;
-        ctx.fillRect(b.x, b.y, b.w, b.h);
         
-        // Optional stroke
-        if (palette.stroke) {
-          ctx.strokeStyle = palette.stroke;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+        if (region.type === 'rect') {
+          const b = region.getBounds();
+          ctx.fillRect(b.x, b.y, b.w, b.h);
+          
+          // Optional stroke
+          if (palette.stroke) {
+            ctx.strokeStyle = palette.stroke;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(b.x + 0.5, b.y + 0.5, b.w - 1, b.h - 1);
+          }
+        } else {
+          // Polygon
+          const pts = region.getPixelPoints();
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(pts[i].x, pts[i].y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          
+          // Optional stroke
+          if (palette.stroke) {
+            ctx.strokeStyle = palette.stroke;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
         }
       }
     }
@@ -370,23 +467,57 @@
         return false;
       }
 
+      // Only rects can do special splits
+      const canDoSpecial = specialSplitsEnabled && region.type === 'rect';
+      const b = region.getBounds();
+      
+      // Check if region is large enough for special splits (need more space)
+      const minSpecialSize = MIN_DIMENSION * 3;
+      const largeEnough = Math.min(b.w, b.h) >= minSpecialSize;
+      
+      // Decide split type
+      let splitType = 'axis';
+      if (canDoSpecial && largeEnough && random() < SPECIAL_SPLIT_CHANCE) {
+        splitType = random() < 0.6 ? 'diagonal' : 'lstep';
+      }
+
       // Save state for undo
       saveHistory();
 
-      const b = region.getBounds();
+      const depth = region.depth + 1;
+      let newRegions;
+
+      if (splitType === 'diagonal') {
+        newRegions = diagonalSplit(region, depth);
+      } else if (splitType === 'lstep') {
+        newRegions = lStepSplit(region, depth);
+      } else {
+        newRegions = axisSplit(region, depth);
+      }
+
+      if (!newRegions) {
+        history.pop();
+        return false;
+      }
       
-      // Decide split direction based on aspect ratio + randomness
+      // Replace parent with children
+      const idx = regions.indexOf(region);
+      regions.splice(idx, 1, ...newRegions);
+      
+      return true;
+    }
+
+    // Standard axis-aligned split
+    function axisSplit(region, depth) {
+      const b = region.getBounds();
       const aspectRatio = b.w / b.h;
       let splitVertical;
       
       if (aspectRatio > 1.5) {
-        // Wide region - prefer vertical split
         splitVertical = random() < 0.8;
       } else if (aspectRatio < 0.67) {
-        // Tall region - prefer horizontal split
         splitVertical = random() < 0.2;
       } else {
-        // Square-ish - random
         splitVertical = random() < 0.5;
       }
       
@@ -394,77 +525,180 @@
       let ratio;
       const r = random();
       if (r < 0.1) {
-        // 10%: golden ratio-ish split
         ratio = random() < 0.5 ? 0.382 : 0.618;
       } else if (r < 0.2) {
-        // 10%: more extreme asymmetric
-        ratio = 0.2 + random() * 0.15; // 0.2 to 0.35
+        ratio = 0.2 + random() * 0.15;
       } else if (r < 0.3) {
-        ratio = 0.65 + random() * 0.15; // 0.65 to 0.8
+        ratio = 0.65 + random() * 0.15;
       } else {
-        // 70%: standard range
-        ratio = 0.35 + random() * 0.3; // 0.35 to 0.65
+        ratio = 0.35 + random() * 0.3;
       }
       
-      // Create two child regions
-      const depth = region.depth + 1;
       let r1, r2;
       
       if (splitVertical) {
         const splitW = region.w * ratio;
-        r1 = new Region(
-          region.x, region.y,
-          splitW, region.h,
-          pickSplitColor(region.color), depth
-        );
-        r2 = new Region(
-          region.x + splitW, region.y,
-          region.w - splitW, region.h,
-          pickSplitColor(region.color), depth
-        );
+        r1 = new Region(region.x, region.y, splitW, region.h, pickSplitColor(region.color), depth);
+        r2 = new Region(region.x + splitW, region.y, region.w - splitW, region.h, pickSplitColor(region.color), depth);
       } else {
         const splitH = region.h * ratio;
-        r1 = new Region(
-          region.x, region.y,
-          region.w, splitH,
-          pickSplitColor(region.color), depth
-        );
-        r2 = new Region(
-          region.x, region.y + splitH,
-          region.w, region.h - splitH,
-          pickSplitColor(region.color), depth
-        );
+        r1 = new Region(region.x, region.y, region.w, splitH, pickSplitColor(region.color), depth);
+        r2 = new Region(region.x, region.y + splitH, region.w, region.h - splitH, pickSplitColor(region.color), depth);
       }
       
       // Check aspect ratio constraints
       const r1Bounds = r1.getBounds();
       const r2Bounds = r2.getBounds();
-      
       const r1Aspect = Math.max(r1Bounds.w / r1Bounds.h, r1Bounds.h / r1Bounds.w);
       const r2Aspect = Math.max(r2Bounds.w / r2Bounds.h, r2Bounds.h / r2Bounds.w);
       
       if (r1Aspect > MAX_ASPECT_RATIO || r2Aspect > MAX_ASPECT_RATIO) {
-        // Would create sliver - undo history save and abort
-        history.pop();
-        return false;
+        return null;
       }
       
-      // Replace parent with children
-      const idx = regions.indexOf(region);
-      regions.splice(idx, 1, r1, r2);
+      return [r1, r2];
+    }
+
+    // Diagonal split: rect -> two triangles
+    function diagonalSplit(region, depth) {
+      const x = region.x, y = region.y;
+      const w = region.w, h = region.h;
       
-      return true;
+      // Pick diagonal direction
+      const dir = random() < 0.5 ? 0 : 1;
+      
+      let tri1, tri2;
+      if (dir === 0) {
+        // Top-left to bottom-right diagonal
+        tri1 = [
+          { x: x, y: y },
+          { x: x + w, y: y },
+          { x: x + w, y: y + h }
+        ];
+        tri2 = [
+          { x: x, y: y },
+          { x: x + w, y: y + h },
+          { x: x, y: y + h }
+        ];
+      } else {
+        // Top-right to bottom-left diagonal
+        tri1 = [
+          { x: x, y: y },
+          { x: x + w, y: y },
+          { x: x, y: y + h }
+        ];
+        tri2 = [
+          { x: x + w, y: y },
+          { x: x + w, y: y + h },
+          { x: x, y: y + h }
+        ];
+      }
+      
+      const r1 = new Region(tri1, pickSplitColor(region.color), depth);
+      const r2 = new Region(tri2, pickSplitColor(region.color), depth);
+      
+      return [r1, r2];
+    }
+
+    // L-step split: rect -> two L-shaped polygons
+    function lStepSplit(region, depth) {
+      const x = region.x, y = region.y;
+      const w = region.w, h = region.h;
+      
+      // Pick ratios for the step
+      const hRatio = 0.35 + random() * 0.3; // 0.35 to 0.65
+      const vRatio = 0.35 + random() * 0.3;
+      
+      // Pick one of 4 step orientations
+      const orientation = Math.floor(random() * 4);
+      
+      let poly1, poly2;
+      
+      switch (orientation) {
+        case 0: // Step from top-left
+          poly1 = [
+            { x: x, y: y },
+            { x: x + w * hRatio, y: y },
+            { x: x + w * hRatio, y: y + h * vRatio },
+            { x: x + w, y: y + h * vRatio },
+            { x: x + w, y: y + h },
+            { x: x, y: y + h }
+          ];
+          poly2 = [
+            { x: x + w * hRatio, y: y },
+            { x: x + w, y: y },
+            { x: x + w, y: y + h * vRatio },
+            { x: x + w * hRatio, y: y + h * vRatio }
+          ];
+          break;
+        case 1: // Step from top-right
+          poly1 = [
+            { x: x, y: y },
+            { x: x + w, y: y },
+            { x: x + w, y: y + h },
+            { x: x, y: y + h },
+            { x: x, y: y + h * vRatio },
+            { x: x + w * (1 - hRatio), y: y + h * vRatio }
+          ];
+          poly2 = [
+            { x: x, y: y },
+            { x: x + w * (1 - hRatio), y: y },
+            { x: x + w * (1 - hRatio), y: y + h * vRatio },
+            { x: x, y: y + h * vRatio }
+          ];
+          break;
+        case 2: // Step from bottom-left
+          poly1 = [
+            { x: x, y: y },
+            { x: x + w, y: y },
+            { x: x + w, y: y + h * (1 - vRatio) },
+            { x: x + w * hRatio, y: y + h * (1 - vRatio) },
+            { x: x + w * hRatio, y: y + h },
+            { x: x, y: y + h }
+          ];
+          poly2 = [
+            { x: x + w * hRatio, y: y + h * (1 - vRatio) },
+            { x: x + w, y: y + h * (1 - vRatio) },
+            { x: x + w, y: y + h },
+            { x: x + w * hRatio, y: y + h }
+          ];
+          break;
+        case 3: // Step from bottom-right
+          poly1 = [
+            { x: x, y: y },
+            { x: x + w, y: y },
+            { x: x + w, y: y + h },
+            { x: x + w * (1 - hRatio), y: y + h },
+            { x: x + w * (1 - hRatio), y: y + h * (1 - vRatio) },
+            { x: x, y: y + h * (1 - vRatio) }
+          ];
+          poly2 = [
+            { x: x, y: y + h * (1 - vRatio) },
+            { x: x + w * (1 - hRatio), y: y + h * (1 - vRatio) },
+            { x: x + w * (1 - hRatio), y: y + h },
+            { x: x, y: y + h }
+          ];
+          break;
+      }
+      
+      const r1 = new Region(poly1, pickSplitColor(region.color), depth);
+      const r2 = new Region(poly2, pickSplitColor(region.color), depth);
+      
+      return [r1, r2];
     }
 
     // ═══════════════════════════════════════════════════════════════
     // HISTORY (UNDO)
     // ═══════════════════════════════════════════════════════════════
     function saveHistory() {
-      // Deep clone regions
-      const snapshot = regions.map(r => ({
-        x: r.x, y: r.y, w: r.w, h: r.h,
-        color: r.color, depth: r.depth
-      }));
+      // Deep clone regions (handle both rect and polygon)
+      const snapshot = regions.map(r => {
+        if (r.type === 'rect') {
+          return { type: 'rect', x: r.x, y: r.y, w: r.w, h: r.h, color: r.color, depth: r.depth };
+        } else {
+          return { type: 'polygon', points: r.points.map(p => ({...p})), color: r.color, depth: r.depth };
+        }
+      });
       
       history.push(snapshot);
       
@@ -478,9 +712,13 @@
       if (history.length === 0) return;
       
       const snapshot = history.pop();
-      regions = snapshot.map(data => 
-        new Region(data.x, data.y, data.w, data.h, data.color, data.depth)
-      );
+      regions = snapshot.map(data => {
+        if (data.type === 'rect') {
+          return new Region(data.x, data.y, data.w, data.h, data.color, data.depth);
+        } else {
+          return new Region(data.points, data.color, data.depth);
+        }
+      });
       
       render();
       updateRegionCount();
@@ -528,6 +766,10 @@
           paletteIndex = (paletteIndex + 1) % PALETTES.length;
           console.log(`Palette: ${PALETTES[paletteIndex].name}`);
           render();
+          break;
+        case 'd':
+          specialSplitsEnabled = !specialSplitsEnabled;
+          console.log(`Special splits: ${specialSplitsEnabled ? 'ON' : 'OFF'}`);
           break;
         case 's':
           saveImage();
